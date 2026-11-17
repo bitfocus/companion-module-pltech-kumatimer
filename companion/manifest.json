@@ -5,7 +5,7 @@
 	"name": "PL Tech: KUMA Timer",
 	"shortname": "KUMA Timer",
 	"description": "Control KUMA Timer via HTTP/JSON — start, stop, pause, load cues & presets, send messages, live feedbacks and variables",
-	"version": "2.8.1",
+	"version": "2.9.0",
 	"license": "MIT",
 	"repository": "git+https://github.com/pltech-dev/companion-module-kumatimer.git",
 	"bugs": "https://github.com/pltech-dev/companion-module-kumatimer/issues",

@@ -1,6 +1,6 @@
 {
   "name": "companion-module-pltech-kumatimer",
-  "version": "2.8.1",
+  "version": "2.9.0",
   "description": "Bitfocus Companion module for KUMA Timer (HTTP/JSON)",
   "type": "module",
   "main": "dist/main.js",
