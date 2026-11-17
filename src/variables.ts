@@ -1,6 +1,7 @@
 import type { InstanceBase, CompanionVariableDefinitions, CompanionVariableValues } from '@companion-module/base'
 import type { KumaTypes, KumaApiStatus } from './types.js'
 import { tcrVariableDefinitions, tcrVariableValues, tcrVariableDefaults } from './tcr.js'
+import { clockState } from './feedbacks.js'
 
 // How many preset and cue slots get exposed as Companion variables.
 // 6 presets matches the host's preset row exactly. 12 cue slots covers
@@ -80,12 +81,16 @@ function barZone(data: KumaApiStatus): 'green' | 'orange' | 'red' {
 }
 
 function barColor(data: KumaApiStatus): number {
-	if (data.overtime || data.status === 'countup') return BAR_RED
-	if (data.status === 'paused') return BAR_ORANGE
+	// The clock state behind "hidden" counts (audit 8.7). Count-up has no warning
+	// thresholds, so it is green, not red; a paused countdown keeps the colour of its
+	// remaining time, so 40 minutes paused is green and 10 s paused is red (audit 8.10).
+	const st = clockState(data)
+	if (data.overtime || st === 'overtime') return BAR_RED
+	if (st === 'countup') return BAR_GREEN
 	const secs = Number(data.timer_seconds ?? 0)
 	const red = Number(data.color_red_seconds ?? 60)
 	const orange = Number(data.color_orange_seconds ?? 180)
-	if (data.status === 'live') {
+	if (st === 'live' || st === 'paused') {
 		if (secs <= red) return BAR_RED
 		if (secs <= orange) return BAR_ORANGE
 	}
@@ -160,7 +165,8 @@ export function setupVariables(instance: InstanceBase<KumaTypes>): void {
 		timer_ss: { name: 'Timer: seconds' },
 		timer_ff: { name: 'Timer: frames (-- unless a frame-accurate format or LTC is shown)' },
 		timer_full: { name: 'Timer: whole display text incl. frames when shown (e.g. 05:23:12)' },
-		status: { name: 'Status (LIVE/PAUSED/STANDBY/HIDDEN)' },
+		status: { name: 'Status (LIVE/PAUSED/STANDBY/COUNTUP/HIDDEN/LTC...)' },
+		clock_status: { name: 'Clock state, also while the display is hidden (LIVE/PAUSED/STANDBY/COUNTUP/OVERTIME)' },
 		display_mode: { name: 'Display mode (TIMER/CLOCK)' },
 		cue_name: { name: 'Current cue name' },
 		cue_index: { name: 'Current cue index' },
@@ -202,6 +208,9 @@ export function setupVariables(instance: InstanceBase<KumaTypes>): void {
 		ppt_file: { name: 'PowerPoint: presentation file name (empty when no show)' },
 		ppt_slide: { name: 'PowerPoint: current slide number (0 when no show)' },
 		ppt_slide_total: { name: 'PowerPoint: slides in the deck (0 when no show)' },
+		last_command_error: {
+			name: 'Last refused command and why, e.g. "send_sms: Refused: this needs a Full licence on the host" (empty when the last one went through)',
+		},
 		ppt_slide_of: {
 			name: 'PowerPoint: slide as "19/115" (just "19" if the deck length is unknown, empty when no show)',
 		},
@@ -273,6 +282,8 @@ export function updateVariables(instance: InstanceBase<KumaTypes>, data: KumaApi
 		timer_ff: t.ff,
 		timer_full: t.full,
 		status: (data.status ?? 'standby').toUpperCase(),
+		// Clock state even while the display is hidden (audit 8.7).
+		clock_status: (clockState(data) ?? 'standby').toUpperCase(),
 		display_mode: (data.display_mode ?? 'TIMER').toUpperCase(),
 		cue_name: data.cue_name || '—',
 		cue_index: String(data.cue_index ?? -1),
@@ -296,7 +307,7 @@ export function updateVariables(instance: InstanceBase<KumaTypes>, data: KumaApi
 		ltc_chase_active: String(data.ltc_chase_active ?? false),
 		dsan_rx_active: String(data.dsan_rx_active ?? false),
 		blackmagic_active: String(data.blackmagic_active ?? false),
-		blink_overtime: String(data.blink_overtime ?? true),
+		blink_overtime: String(data.blink_overtime === true),
 		opener_active: String(data.opener_active ?? false),
 		opener_look: data.opener_look ?? 'neon',
 		opener_look_name: OPENER_LOOK_NAMES[data.opener_look ?? 'neon'] ?? String(data.opener_look ?? 'neon').toUpperCase(),
@@ -383,6 +394,8 @@ export function clearVariables(instance: InstanceBase<KumaTypes>): void {
 		timer_ff: '--',
 		timer_full: '--:--',
 		status: 'OFFLINE',
+		clock_status: 'OFFLINE',
+		last_command_error: '',
 		display_mode: 'TIMER',
 		cue_name: '—',
 		cue_index: '-1',
@@ -404,10 +417,10 @@ export function clearVariables(instance: InstanceBase<KumaTypes>): void {
 		ltc_chase_active: 'false',
 		dsan_rx_active: 'false',
 		blackmagic_active: 'false',
-		blink_overtime: 'true',
+		blink_overtime: 'false',
 		opener_active: 'false',
-		opener_look: 'neon',
-		opener_look_name: 'NEON',
+		opener_look: '',
+		opener_look_name: '',
 		tcr_source: 'OFF',
 		tcr_following: 'false',
 		tcr_line: '',
@@ -415,6 +428,7 @@ export function clearVariables(instance: InstanceBase<KumaTypes>): void {
 		ppt_file: '',
 		ppt_slide: '0',
 		ppt_slide_total: '0',
+		ppt_slide_of: '',
 		ppt_builds_remaining: '0',
 		ppt_builds_total: '0',
 		ppt_builds_of: '',

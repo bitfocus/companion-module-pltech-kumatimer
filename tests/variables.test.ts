@@ -48,8 +48,10 @@ describe('setupVariables', () => {
 		expect(ids).toContain('qlab_following')
 		expect(ids).toContain('qlab_cue')
 		expect(ids).toContain('qlab_hold')
-		// 44 base (9 + 7 qlab + 8 state flags + 5 timer parts + 3 timecodes + 6 tcr/glide/jump + 6 powerpoint) + 18 preset + 48 cue + 13 layout (1 active + 12 names) = 123, + 39 multi-source TCR / KumaPoint machine / version variables = 162, + 1 combined slide variable (ppt_slide_of) = 163, + 2 builds variables (ppt_builds_total, ppt_builds_of) = 165, + 2 speaker-notes variables (ppt_notes, ppt_notes_next) = 167, + 1 overtime-blink switch (blink_overtime) = 168, + 3 opening-animation variables (opener_active, opener_look, opener_look_name) = 171, + 1 time-cut total (time_cut_total) = 172, + 2 progress bar variables (timer_remaining_pct, timer_bar_color) = 174, + 1 bar zone (timer_bar_zone) = 175
-		expect(ids).toHaveLength(175)
+		// 44 base (9 + 7 qlab + 8 state flags + 5 timer parts + 3 timecodes + 6 tcr/glide/jump + 6 powerpoint) + 18 preset + 48 cue + 13 layout (1 active + 12 names) = 123, + 39 multi-source TCR / KumaPoint machine / version variables = 162, + 1 combined slide variable (ppt_slide_of) = 163, + 2 builds variables (ppt_builds_total, ppt_builds_of) = 165, + 2 speaker-notes variables (ppt_notes, ppt_notes_next) = 167, + 1 overtime-blink switch (blink_overtime) = 168, + 3 opening-animation variables (opener_active, opener_look, opener_look_name) = 171, + 1 time-cut total (time_cut_total) = 172, + 2 progress bar variables (timer_remaining_pct, timer_bar_color) = 174, + 1 bar zone (timer_bar_zone) = 175, + clock_status and last_command_error (audit Nov 2026) = 177
+		expect(ids).toContain('clock_status')
+		expect(ids).toContain('last_command_error')
+		expect(ids).toHaveLength(177)
 	})
 
 	it('calls clearVariables (setVariableValues) immediately', () => {
@@ -428,7 +430,15 @@ describe('TCR / Glide / Jump variables (v2.5.0)', () => {
 		expect(run({ ...live, timer_seconds: 600 })).toMatchObject({ timer_bar_color: green })
 		expect(run({ ...live, timer_seconds: 120 })).toMatchObject({ timer_bar_color: orange })
 		expect(run({ ...live, timer_seconds: 30 })).toMatchObject({ timer_bar_color: red })
-		expect(run({ status: 'paused', timer_seconds: 600 })).toMatchObject({ timer_bar_color: orange })
+		// paused keeps the colour of its remaining time; count-up has no thresholds (audit 8.10)
+		expect(run({ status: 'paused', timer_seconds: 600 })).toMatchObject({ timer_bar_color: green })
+		expect(run({ ...live, status: 'paused', timer_seconds: 30 })).toMatchObject({ timer_bar_color: red })
+		expect(run({ status: 'countup', timer_seconds: 30 })).toMatchObject({ timer_bar_color: green })
+		// hidden display: the clock behind it decides (audit 8.7)
+		expect(run({ ...live, status: 'hidden', timer_running: true, timer_seconds: 30 })).toMatchObject({
+			timer_bar_color: red,
+			clock_status: 'LIVE',
+		})
 		expect(run({ ...live, timer_seconds: 5, overtime: true })).toMatchObject({ timer_bar_color: red })
 		expect(run({ ...live, timer_seconds: 600 })).toMatchObject({ timer_bar_zone: 'green' })
 		expect(run({ ...live, timer_seconds: 120 })).toMatchObject({ timer_bar_zone: 'orange' })

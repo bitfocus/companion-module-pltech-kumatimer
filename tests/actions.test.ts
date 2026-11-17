@@ -138,10 +138,16 @@ describe('setupActions', () => {
 			expect(sendCommand).toHaveBeenCalledWith('load_time', { seconds: 330 })
 		})
 
-		it('handles 0:00 (zero values)', async () => {
+		it('sends nothing for 0:00 (the host refuses it; audit 8.14)', async () => {
 			const { callback, sendCommand } = getCallbackAndMock('load_time_mmss')
 			await callback({ options: { minutes: 0, seconds: 0 } })
-			expect(sendCommand).toHaveBeenCalledWith('load_time', { seconds: 0 })
+			expect(sendCommand).not.toHaveBeenCalled()
+		})
+
+		it('a missing option (older saved action) is treated as 0, never NaN', async () => {
+			const { callback, sendCommand } = getCallbackAndMock('load_time_mmss')
+			await callback({ options: { minutes: 5 } })
+			expect(sendCommand).toHaveBeenCalledWith('load_time', { seconds: 300 })
 		})
 
 		it('handles large values (1h = 60 min)', async () => {
@@ -158,10 +164,10 @@ describe('setupActions', () => {
 			expect(sendCommand).toHaveBeenCalledWith('load_time', { seconds: 5400 })
 		})
 
-		it('handles 0:00:00 (zero values)', async () => {
+		it('sends nothing for 0:00:00', async () => {
 			const { callback, sendCommand } = getCallbackAndMock('load_time_hhmmss')
 			await callback({ options: { hours: 0, minutes: 0, seconds: 0 } })
-			expect(sendCommand).toHaveBeenCalledWith('load_time', { seconds: 0 })
+			expect(sendCommand).not.toHaveBeenCalled()
 		})
 
 		it('handles minutes and seconds only', async () => {
@@ -284,7 +290,7 @@ describe('setupActions', () => {
 			const { callback, sendCommand } = getCallbackAndMock('send_sms')
 			await callback({
 				options: {
-					text: '',
+					text: 'Hi',
 					duration: 5,
 					color: '',
 					border_color: '',
@@ -297,6 +303,15 @@ describe('setupActions', () => {
 			const call = sendCommand.mock.calls[0]
 			expect(call[1].flash).toBe(true)
 			expect(call[1].scroll).toBe(false)
+			// empty / missing appearance options are left to the host's defaults (audit 8.14)
+			expect(call[1].color).toBeUndefined()
+			expect(call[1].size).toBeUndefined()
+		})
+
+		it('sends nothing for an empty message', async () => {
+			const { callback, sendCommand } = getCallbackAndMock('send_sms')
+			await callback({ options: { text: '   ', duration: 5 } })
+			expect(sendCommand).not.toHaveBeenCalled()
 		})
 	})
 })
@@ -391,13 +406,24 @@ describe('overtime blink switch', () => {
 		expect(await run({ mode: 'off' })).toHaveBeenCalledWith('set_config', { blink_overtime: false })
 	})
 
-	it('toggle flips what the host reports, and a host without the field counts as on', async () => {
+	it('toggle flips what the host reports; without a known state it does nothing (audit 8.5)', async () => {
 		expect(await run({ mode: 'toggle' }, { blink_overtime: true })).toHaveBeenCalledWith('set_config', {
 			blink_overtime: false,
 		})
 		expect(await run({ mode: 'toggle' }, { blink_overtime: false })).toHaveBeenCalledWith('set_config', {
 			blink_overtime: true,
 		})
-		expect(await run({ mode: 'toggle' }, {})).toHaveBeenCalledWith('set_config', { blink_overtime: false })
+		expect(await run({ mode: 'toggle' }, {})).not.toHaveBeenCalled()
+		expect(await run({ mode: 'on' }, {})).toHaveBeenCalledWith('set_config', { blink_overtime: true })
+	})
+
+	it('a second press before the next poll flips back (audit 8.5)', async () => {
+		const status: Record<string, unknown> = { blink_overtime: true }
+		const sendCommand = vi.fn().mockResolvedValue(undefined)
+		const defs = setupActions(sendCommand, () => status)
+		const cb = (defs['blink_overtime'] as unknown as { callback: (a: unknown) => Promise<void> }).callback
+		await cb({ options: { mode: 'toggle' } })
+		await cb({ options: { mode: 'toggle' } })
+		expect(sendCommand.mock.calls.map((c) => c[1])).toEqual([{ blink_overtime: false }, { blink_overtime: true }])
 	})
 })

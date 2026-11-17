@@ -1,5 +1,6 @@
 import type { CompanionActionDefinitions } from '@companion-module/base'
 import type { KumaApiStatus } from './types.js'
+import { numOpt } from './link.js'
 
 // 'toggle' | 'on' | 'off' helper: resolve the desired on-state, reading the
 // current value for a toggle.
@@ -24,7 +25,26 @@ const onOffToggle = {
 export function setupActions(
 	sendCommand: (action: string, params?: Record<string, unknown>) => Promise<void>,
 	getStatus: () => KumaApiStatus = () => ({}),
+	parseVariables: (text: string) => Promise<string> | string = (t) => t,
 ): CompanionActionDefinitions {
+	// Toggle against the state we know (audit 8.5): with no status yet (host offline, or a
+	// host too old to report the field) a Toggle cannot know which way to go, so it does
+	// nothing instead of guessing. After sending, the local copy is updated at once, so a
+	// second press before the next poll flips back instead of sending the same value again.
+	const toggle = async (
+		mode: unknown,
+		field: keyof KumaApiStatus,
+		send: (on: boolean) => Promise<void>,
+	): Promise<void> => {
+		const st = getStatus() as Record<string, unknown>
+		if (mode !== 'on' && mode !== 'off' && typeof st[field] !== 'boolean') return
+		const on = resolveOnState(mode, st[field] === true)
+		await send(on)
+		st[field] = on
+	}
+	// Text options may carry Companion variables, e.g. $(internal:time_hms) (audit 8.15).
+	const text = async (v: unknown): Promise<string> =>
+		String(await parseVariables(typeof v === 'string' ? v : typeof v === 'number' ? String(v) : ''))
 	return {
 		start: {
 			name: 'Start',
@@ -84,7 +104,9 @@ export function setupActions(
 				{ type: 'number', id: 'seconds', label: 'Seconds', default: 30, min: 0, max: 59 },
 			],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const total = Number(action.options['minutes']) * 60 + Number(action.options['seconds'])
+				const total =
+					(numOpt(action.options['minutes'], { min: 0, int: true }) ?? 0) * 60 +
+					(numOpt(action.options['seconds'], { min: 0, int: true }) ?? 0)
 				if (total === 0) return
 				const signed = action.options['direction'] === 'sub' ? -total : total
 				return sendCommand('add_seconds', { seconds: signed })
@@ -106,7 +128,7 @@ export function setupActions(
 			name: 'Nudge Time Cut (+/- seconds)',
 			options: [{ type: 'number', id: 'delta_seconds', label: 'Delta (seconds)', default: 60, min: -3599, max: 3599 }],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const delta = Number(action.options['delta_seconds'])
+				const delta = numOpt(action.options['delta_seconds'], { int: true })
 				if (!delta) return
 				return sendCommand('cut_nudge', { delta_seconds: delta })
 			},
@@ -115,8 +137,11 @@ export function setupActions(
 		load_time: {
 			name: 'Load Time (seconds)',
 			options: [{ type: 'number', id: 'seconds', label: 'Duration (seconds)', default: 300, min: 0, max: 86399 }],
-			callback: async (action: { options: Record<string, unknown> }) =>
-				sendCommand('load_time', { seconds: Number(action.options['seconds']) }),
+			callback: async (action: { options: Record<string, unknown> }) => {
+				const secs = numOpt(action.options['seconds'], { min: 1, int: true })
+				if (secs === null) return
+				return sendCommand('load_time', { seconds: secs })
+			},
 		},
 
 		load_time_mmss: {
@@ -126,7 +151,10 @@ export function setupActions(
 				{ type: 'number', id: 'seconds', label: 'Seconds', default: 0, min: 0, max: 59 },
 			],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const total = Number(action.options['minutes']) * 60 + Number(action.options['seconds'])
+				const total =
+					(numOpt(action.options['minutes'], { min: 0, int: true }) ?? 0) * 60 +
+					(numOpt(action.options['seconds'], { min: 0, int: true }) ?? 0)
+				if (total <= 0) return
 				return sendCommand('load_time', { seconds: total })
 			},
 		},
@@ -140,25 +168,32 @@ export function setupActions(
 			],
 			callback: async (action: { options: Record<string, unknown> }) => {
 				const total =
-					Number(action.options['hours']) * 3600 +
-					Number(action.options['minutes']) * 60 +
-					Number(action.options['seconds'])
+					(numOpt(action.options['hours'], { min: 0, int: true }) ?? 0) * 3600 +
+					(numOpt(action.options['minutes'], { min: 0, int: true }) ?? 0) * 60 +
+					(numOpt(action.options['seconds'], { min: 0, int: true }) ?? 0)
+				if (total <= 0) return
 				return sendCommand('load_time', { seconds: total })
 			},
 		},
 
 		preset: {
 			name: 'Load Preset',
-			options: [{ type: 'number', id: 'index', label: 'Preset index (0 = first button)', default: 0, min: 0, max: 5 }],
-			callback: async (action: { options: Record<string, unknown> }) =>
-				sendCommand('preset', { index: Number(action.options['index']) }),
+			options: [{ type: 'number', id: 'index', label: 'Preset index (0 = first button)', default: 0, min: 0, max: 63 }],
+			callback: async (action: { options: Record<string, unknown> }) => {
+				const idx = numOpt(action.options['index'], { min: 0, int: true })
+				if (idx === null) return
+				return sendCommand('preset', { index: idx })
+			},
 		},
 
 		load_cue: {
 			name: 'Load Cue',
 			options: [{ type: 'number', id: 'index', label: 'Cue index (0 = first)', default: 0, min: 0, max: 999 }],
-			callback: async (action: { options: Record<string, unknown> }) =>
-				sendCommand('load_cue', { index: Number(action.options['index']) }),
+			callback: async (action: { options: Record<string, unknown> }) => {
+				const idx = numOpt(action.options['index'], { min: 0, int: true })
+				if (idx === null) return
+				return sendCommand('load_cue', { index: idx })
+			},
 		},
 
 		next_cue: {
@@ -199,13 +234,16 @@ export function setupActions(
 					id: 'name',
 					label: 'Preset name — used when "Recall by" = Name',
 					default: '',
+					useVariables: true,
 				},
 			],
 			callback: async (action: { options: Record<string, unknown> }) => {
 				if (action.options['mode'] === 'name') {
-					return sendCommand('recall_layout', { name: (action.options['name'] as string | undefined) ?? '' })
+					return sendCommand('recall_layout', { name: await text(action.options['name']) })
 				}
-				return sendCommand('recall_layout', { slot: Number(action.options['slot']) })
+				const slot = numOpt(action.options['slot'], { min: 1, int: true })
+				if (slot === null) return
+				return sendCommand('recall_layout', { slot })
 			},
 		},
 
@@ -230,7 +268,7 @@ export function setupActions(
 		send_sms: {
 			name: 'Send Message (SMS)',
 			options: [
-				{ type: 'textinput', id: 'text', label: 'Message text', default: '' },
+				{ type: 'textinput', id: 'text', label: 'Message text', default: '', useVariables: true },
 				{ type: 'number', id: 'duration', label: 'Duration (seconds)', default: 10, min: 1, max: 600 },
 				{ type: 'textinput', id: 'color', label: 'Text colour (hex)', default: '#ffffff' },
 				{ type: 'textinput', id: 'border_color', label: 'Border colour (hex)', default: '#ffaa00' },
@@ -261,13 +299,19 @@ export function setupActions(
 			],
 			callback: async (action: { options: Record<string, unknown> }) => {
 				const o = action.options
+				const msg = (await text(o['text'])).trim()
+				if (!msg) return
+				// A missing option (action saved by an older module) is left out, so the host
+				// uses its own default instead of the text "undefined" (audit 8.14).
+				const opt = (k: string): string | undefined =>
+					typeof o[k] === 'string' && o[k].trim() ? o[k].trim() : undefined
 				return sendCommand('send_sms', {
-					text: String(o['text']),
-					duration: Number(o['duration']),
-					color: String(o['color']),
-					border_color: String(o['border_color']),
-					size: String(o['size']),
-					position: String(o['position']),
+					text: msg,
+					duration: numOpt(o['duration'], { min: 1, max: 3600, int: true }) ?? 10,
+					color: opt('color'),
+					border_color: opt('border_color'),
+					size: opt('size'),
+					position: opt('position'),
 					flash: !!o['flash'],
 					scroll: !!o['scroll'],
 					fullscreen: !!o['fullscreen'],
@@ -340,8 +384,7 @@ export function setupActions(
 			options: [onOffToggle],
 			callback: async (action: { options: Record<string, unknown> }) => {
 				// 'on' = hold = TCR HIDDEN. Toggle reads current hold state.
-				const on = resolveOnState(action.options['mode'], !!getStatus().qlab_hold)
-				return sendCommand('qlab_follow_hold', { on })
+				return toggle(action.options['mode'], 'qlab_hold', async (on) => sendCommand('qlab_follow_hold', { on }))
 			},
 		},
 
@@ -349,8 +392,9 @@ export function setupActions(
 			name: 'QLab: Follow On / Off',
 			options: [onOffToggle],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const on = resolveOnState(action.options['mode'], !!getStatus().qlab_follow_enabled)
-				return sendCommand('qlab_follow_enable', { on })
+				return toggle(action.options['mode'], 'qlab_follow_enabled', async (on) =>
+					sendCommand('qlab_follow_enable', { on }),
+				)
 			},
 		},
 
@@ -358,16 +402,17 @@ export function setupActions(
 			name: 'QLab: Triggers On / Off',
 			options: [onOffToggle],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const on = resolveOnState(action.options['mode'], !!getStatus().qlab_triggers_enabled)
-				return sendCommand('qlab_triggers_enable', { on })
+				return toggle(action.options['mode'], 'qlab_triggers_enabled', async (on) =>
+					sendCommand('qlab_triggers_enable', { on }),
+				)
 			},
 		},
 
 		qlab_set_follow_cue: {
 			name: 'QLab: Set Followed Cue (cue mode)',
-			options: [{ type: 'textinput', id: 'cue', label: 'Cue number or id', default: '' }],
+			options: [{ type: 'textinput', id: 'cue', label: 'Cue number or id', default: '', useVariables: true }],
 			callback: async (action: { options: Record<string, unknown> }) =>
-				sendCommand('qlab_set_follow_cue', { cue: (action.options['cue'] as string | undefined) ?? '' }),
+				sendCommand('qlab_set_follow_cue', { cue: await text(action.options['cue']) }),
 		},
 
 		// ─── v1.19.0: OMT / LTC Generator / Chase to Timecode ─────────
@@ -375,8 +420,7 @@ export function setupActions(
 			name: 'OMT Output On / Off',
 			options: [onOffToggle],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const on = resolveOnState(action.options['mode'], !!getStatus().omt_enabled)
-				return sendCommand('omt_enable', { on })
+				return toggle(action.options['mode'], 'omt_enabled', async (on) => sendCommand('omt_enable', { on }))
 			},
 		},
 
@@ -384,8 +428,9 @@ export function setupActions(
 			name: 'LTC Generator On / Off',
 			options: [onOffToggle],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const on = resolveOnState(action.options['mode'], !!getStatus().ltc_tx_enabled)
-				return sendCommand('ltc_generator_enable', { on })
+				return toggle(action.options['mode'], 'ltc_tx_enabled', async (on) =>
+					sendCommand('ltc_generator_enable', { on }),
+				)
 			},
 		},
 
@@ -393,8 +438,9 @@ export function setupActions(
 			name: 'Chase to Timecode On / Off',
 			options: [onOffToggle],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const on = resolveOnState(action.options['mode'], !!getStatus().ltc_chase_enabled)
-				return sendCommand('ltc_chase_enable', { on })
+				return toggle(action.options['mode'], 'ltc_chase_enabled', async (on) =>
+					sendCommand('ltc_chase_enable', { on }),
+				)
 			},
 		},
 
@@ -405,8 +451,9 @@ export function setupActions(
 			name: 'Overtime Blink On / Off',
 			options: [onOffToggle],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const on = resolveOnState(action.options['mode'], getStatus().blink_overtime ?? true)
-				return sendCommand('set_config', { blink_overtime: on })
+				return toggle(action.options['mode'], 'blink_overtime', async (on) =>
+					sendCommand('set_config', { blink_overtime: on }),
+				)
 			},
 		},
 
@@ -419,8 +466,9 @@ export function setupActions(
 			name: 'Blackmagic Output On / Off',
 			options: [onOffToggle],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const on = resolveOnState(action.options['mode'], !!getStatus().blackmagic_active)
-				return sendCommand('blackmagic_enable', { on })
+				return toggle(action.options['mode'], 'blackmagic_active', async (on) =>
+					sendCommand('blackmagic_enable', { on }),
+				)
 			},
 		},
 
@@ -430,8 +478,7 @@ export function setupActions(
 			name: 'Opening Animation On / Off',
 			options: [onOffToggle],
 			callback: async (action: { options: Record<string, unknown> }) => {
-				const on = resolveOnState(action.options['mode'], !!getStatus().opener_active)
-				return sendCommand('set_opener', { on })
+				return toggle(action.options['mode'], 'opener_active', async (on) => sendCommand('set_opener', { on }))
 			},
 		},
 

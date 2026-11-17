@@ -21,7 +21,14 @@ export interface KumaTypes extends InstanceTypes {
 }
 
 export interface KumaApiStatus {
-	status?: 'live' | 'paused' | 'standby' | 'hidden' | 'countup'
+	status?: 'live' | 'paused' | 'standby' | 'hidden' | 'countup' | 'overtime' | 'ltc' | 'limitimer_rx'
+	/** PAUSED (also while `status` is "hidden"). */
+	paused?: boolean
+	/** The clock is ticking (host after v1.21.1; audit 8.7). */
+	timer_running?: boolean
+	/** The host wants a control password for /api/command. */
+	auth_required?: boolean
+	tier?: string
 	timer?: string
 	/** Frame-aware display string the host renders (adds the frame segment in
 	 * the :FR clock formats, or HH:MM:SS:FF in LTC mode). Underscore = host-

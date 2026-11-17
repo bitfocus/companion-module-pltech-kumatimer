@@ -2,28 +2,51 @@ import { combineRgb, type CompanionFeedbackDefinitions } from '@companion-module
 import type { KumaApiStatus } from './types.js'
 import { KP_SLOTS, TCR_LANE_CHOICES, TCR_LANES, groupStatus, inputState, laneLineActive, type TcrLane } from './tcr.js'
 
-export function setupFeedbacks(lastStatus: () => KumaApiStatus): CompanionFeedbackDefinitions {
+// While the display is hidden the host reports status "hidden" in place of the clock
+// state; the clock itself is told by `paused` / `timer_running` / `overtime` (audit 8.7).
+export function clockState(s: KumaApiStatus): string | undefined {
+	if (s.status !== 'hidden') return s.status
+	if (s.paused) return 'paused'
+	if (s.is_countup && s.timer_running) return 'countup'
+	if (s.timer_running) return s.overtime ? 'overtime' : 'live'
+	return typeof s.timer_running === 'boolean' ? 'standby' : undefined
+}
+
+export function setupFeedbacks(
+	lastStatus: () => KumaApiStatus,
+	lastCommandError: () => string = () => '',
+): CompanionFeedbackDefinitions {
 	return {
+		command_refused: {
+			name: 'Last command was refused by the host',
+			description:
+				'On while the most recent command was refused (wrong password, Full licence needed, Limitimer RX, ' +
+				'unknown layout, bad value). The reason is in the variable $(pltech-kumatimer:last_command_error).',
+			type: 'boolean',
+			defaultStyle: { bgcolor: combineRgb(200, 0, 0), color: combineRgb(255, 255, 255) },
+			options: [],
+			callback: () => !!lastCommandError(),
+		},
 		is_live: {
 			name: 'Timer is LIVE',
 			type: 'boolean',
 			defaultStyle: { bgcolor: combineRgb(0, 180, 0), color: combineRgb(255, 255, 255) },
 			options: [],
-			callback: () => lastStatus().status === 'live',
+			callback: () => clockState(lastStatus()) === 'live',
 		},
 		is_paused: {
 			name: 'Timer is PAUSED',
 			type: 'boolean',
 			defaultStyle: { bgcolor: combineRgb(255, 170, 0), color: combineRgb(0, 0, 0) },
 			options: [],
-			callback: () => lastStatus().status === 'paused',
+			callback: () => clockState(lastStatus()) === 'paused',
 		},
 		is_standby: {
 			name: 'Timer in STANDBY',
 			type: 'boolean',
 			defaultStyle: { bgcolor: combineRgb(60, 60, 60), color: combineRgb(200, 200, 200) },
 			options: [],
-			callback: () => lastStatus().status === 'standby',
+			callback: () => clockState(lastStatus()) === 'standby',
 		},
 		is_hidden: {
 			name: 'Display is HIDDEN',
@@ -92,7 +115,10 @@ export function setupFeedbacks(lastStatus: () => KumaApiStatus): CompanionFeedba
 			options: [],
 			callback: () => {
 				const s = lastStatus()
-				return !!s.qlab_follow_enabled && !s.qlab_following && !s.qlab_hold
+				// `qlab_following` is source-neutral (any source driving the clock). QLab is idle
+				// when it is not the one drawing a clip, whatever another source does (audit 8.22).
+				const qlabBusy = s.tcr_active_source === 'qlab' || (s.tcr_source === 'qlab' && !!s.qlab_following)
+				return !!s.qlab_follow_enabled && !qlabBusy && !s.qlab_hold
 			},
 		},
 		qlab_hold: {
@@ -390,14 +416,17 @@ export function setupFeedbacks(lastStatus: () => KumaApiStatus): CompanionFeedba
 			callback: () => !!lastStatus().ltc_chase_enabled,
 		},
 		ltc_chase_active: {
-			name: 'Chase to Timecode: armed and counting to next cue',
+			// The host sets this flag while a cue fired by the chase is running (not while it
+			// counts down to the target) — the name says so now (audit 8.20).
+			name: 'Chase to Timecode: a chased cue is running',
 			type: 'boolean',
 			defaultStyle: { bgcolor: combineRgb(0, 150, 90), color: combineRgb(255, 255, 255) },
 			options: [],
 			callback: () => !!lastStatus().ltc_chase_active,
 		},
 		dsan_rx_active: {
-			name: 'DSAN Limitimer: live RX signal',
+			// The flag says the RX reader runs, not that frames arrive (audit 8.20).
+			name: 'DSAN Limitimer: RX mode is running',
 			type: 'boolean',
 			defaultStyle: { bgcolor: combineRgb(0, 150, 90), color: combineRgb(255, 255, 255) },
 			options: [],
@@ -421,7 +450,7 @@ export function setupFeedbacks(lastStatus: () => KumaApiStatus): CompanionFeedba
 			type: 'boolean',
 			defaultStyle: { bgcolor: combineRgb(220, 140, 0), color: combineRgb(255, 255, 255) },
 			options: [],
-			callback: () => lastStatus().blink_overtime ?? true,
+			callback: () => lastStatus().blink_overtime === true, // dark while offline (audit 8.12)
 		},
 
 		// ─── Opening animation (animated countdown) ───
@@ -450,7 +479,9 @@ export function setupFeedbacks(lastStatus: () => KumaApiStatus): CompanionFeedba
 				},
 			],
 			callback: (feedback: { options: Record<string, unknown> }) =>
-				String(lastStatus().opener_look ?? 'neon') === String(feedback.options['look']),
+				// No status (offline) = no look selected (audit 8.22).
+				typeof lastStatus().opener_look === 'string' &&
+				String(lastStatus().opener_look) === String(feedback.options['look']),
 		},
 	}
 }

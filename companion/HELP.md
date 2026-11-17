@@ -6,7 +6,7 @@ Control **KUMA Timer** (macOS & Windows professional countdown timer) from Bitfo
 
 ## Requirements
 
-- KUMA Timer v1.6.3 or later
+- KUMA Timer v1.21.0 or later recommended (the basic transport actions work from v1.6.3; QLab / Time Cut / Blackmagic / Opening animation / BLINK need the KUMA release that introduced them)
 - Companion 5.0 or later (this module version uses the Companion 5 module API for the progress-bar buttons; Companion 4.x keeps using module 2.7.x)
 - HTTP API enabled in KUMA Timer settings (Settings → Connections → Enable HTTP API)
 - Default port: **5555**
@@ -19,6 +19,20 @@ Control **KUMA Timer** (macOS & Windows professional countdown timer) from Bitfo
 2. Enter the **IP address** of the machine running KUMA Timer
 3. Enter the **port** (default: `5555`)
 4. Set the **poll interval** (default: `500 ms`)
+5. **Password** — only if KUMA Timer has a control password (Settings → Connections). Leave it empty otherwise.
+
+If the password is wrong or missing, the connection turns to **Bad Configuration** with the reason, and stays so until a
+command is accepted. After 10 wrong passwords in 5 minutes the host refuses commands from this computer for a few minutes.
+
+A command the host refuses for another reason (Full licence needed, Limitimer RX driving the clock, unknown layout, invalid
+value) does **not** change the connection status: the reason is in the variable `$(pltech-kumatimer:last_command_error)` and the
+feedback **Last command was refused by the host** is on.
+
+A short network hiccup does not blank your buttons: the module keeps the last known state until 3 polls in a row have failed.
+
+Text fields of actions (SMS text, layout name, QLab cue) accept Companion variables.
+
+On a **Lite** host these actions are refused: SMS, QLab, OMT, LTC, Chase, Blackmagic, Opening animation, Time Cut.
 
 If KUMA Timer is running on the same machine as Companion, use `127.0.0.1`.
 
@@ -37,7 +51,7 @@ If KUMA Timer is running on the same machine as Companion, use `127.0.0.1`.
 | -1 Minute                             | Subtract 60 seconds from remaining time                                                                                        |
 | Load Time (seconds)                   | Load a specific duration in seconds                                                                                            |
 | Load Time (MM:SS)                     | Load a specific duration as minutes + seconds                                                                                  |
-| Load Preset                           | Load one of the 6 quick-access preset times (index 0–5)                                                                        |
+| Load Preset                           | Load one of the host's presets (index 0 = first; the `preset_N_*` variables cover the first 6)                                 |
 | Load Cue                              | Load a cue from the runsheet by index (0 = first)                                                                              |
 | Next Cue                              | Advance to the next cue in the list                                                                                            |
 | Previous Cue                          | Go back to the previous cue in the list                                                                                        |

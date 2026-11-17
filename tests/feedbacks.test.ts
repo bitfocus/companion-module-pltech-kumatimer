@@ -177,7 +177,7 @@ describe('setupFeedbacks', () => {
 		}
 	})
 
-	it('exposes all 35 feedbacks', () => {
+	it('exposes all 37 feedbacks', () => {
 		const f = setupFeedbacks(() => ({}))
 		const ids = Object.keys(f)
 		expect(ids).toContain('is_live')
@@ -214,7 +214,8 @@ describe('setupFeedbacks', () => {
 		])
 			expect(ids).toContain(id)
 		expect(ids).toContain('blink_overtime_on')
-		expect(ids).toHaveLength(36)
+		expect(ids).toContain('command_refused')
+		expect(ids).toHaveLength(37)
 	})
 
 	it('uses latest status snapshot on every call', () => {

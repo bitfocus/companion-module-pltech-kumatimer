@@ -7,6 +7,7 @@ import { setupFeedbacks } from './feedbacks.js'
 import { setupVariables, updateVariables, clearVariables } from './variables.js'
 import { setupPresets } from './presets.js'
 import UpgradeScripts from './upgrades.js'
+import { PollHealth, describeRefusal } from './link.js'
 
 const log = createModuleLogger('KUMA')
 
@@ -18,6 +19,14 @@ class KumaTimerInstance extends InstanceBase<KumaTypes> {
 	private _lastCuesJson = '[]'
 	private _lastPresetsJson = '[]'
 	private _pollCount = 19 // trigger cue/preset check on first poll
+	private _health = new PollHealth()
+	/** Bumped on every (re)start / stop: answers of an older run are ignored (audit 8.13). */
+	private _gen = 0
+	private _abort: AbortController | null = null
+	/** Set while the host refuses our commands for a configuration reason (password). */
+	private _configProblem = ''
+	private _lastCommandError = ''
+	private _destroyed = false
 
 	// ─── Lifecycle ────────────────────────────────────────────────
 
@@ -28,9 +37,16 @@ class KumaTimerInstance extends InstanceBase<KumaTypes> {
 			setupActions(
 				async (action, params) => this.sendCommand(action, params),
 				() => this._lastStatus,
+				// Companion (module API 2.x) resolves variables in options flagged
+				// `useVariables` itself before the callback runs (audit 8.15).
 			),
 		)
-		this.setFeedbackDefinitions(setupFeedbacks(() => this._lastStatus))
+		this.setFeedbackDefinitions(
+			setupFeedbacks(
+				() => this._lastStatus,
+				() => this._lastCommandError,
+			),
+		)
 		setupVariables(this)
 		const { structure, presets } = setupPresets()
 		this.setPresetDefinitions(structure, presets)
@@ -38,11 +54,15 @@ class KumaTimerInstance extends InstanceBase<KumaTypes> {
 	}
 
 	async destroy(): Promise<void> {
+		this._destroyed = true
 		this._stopPolling()
 	}
 
 	async configUpdated(config: KumaConfig, _secrets: undefined): Promise<void> {
 		this.config = config
+		this._configProblem = '' // a new password / host deserves a fresh verdict
+		this._lastStatus = {}
+		this._health = new PollHealth()
 		this._stopPolling()
 		this._startPolling()
 	}
@@ -70,42 +90,80 @@ class KumaTimerInstance extends InstanceBase<KumaTypes> {
 	}
 
 	private _stopPolling(): void {
+		this._gen++ // whatever is still in flight belongs to the past
+		if (this._abort) {
+			this._abort.abort()
+			this._abort = null
+		}
 		if (this._pollTimer) {
 			clearInterval(this._pollTimer)
 			this._pollTimer = null
 		}
 	}
 
+	/** Ok, unless the host is refusing our commands because of the password. */
+	private _reportHealthy(data: KumaApiStatus): void {
+		const hasPassword = !!(this.config.password || '').trim()
+		if (this._configProblem) {
+			this.updateStatus(InstanceStatus.BadConfig, this._configProblem)
+		} else if (data.auth_required && !hasPassword) {
+			// The host says up front that commands need a password and none is configured:
+			// say so before the first button is pressed (audit 8.2).
+			this.updateStatus(InstanceStatus.BadConfig, 'The host requires a control password — set it in this connection')
+		} else {
+			this.updateStatus(InstanceStatus.Ok)
+		}
+	}
+
 	private async _poll(): Promise<void> {
 		if (this._polling) return
 		this._polling = true
+		const gen = this._gen
+		const abort = new AbortController()
+		this._abort = abort
+		const timer = setTimeout(() => abort.abort(), 2000)
 		try {
-			const res = await fetch(`${this._baseUrl()}/api/status`, { signal: AbortSignal.timeout(2000) })
+			const res = await fetch(`${this._baseUrl()}/api/status`, { signal: abort.signal })
 			if (!res.ok) throw new Error(`HTTP ${res.status}`)
 			const data = (await res.json()) as KumaApiStatus
+			if (gen !== this._gen || this._destroyed) return // config changed / module stopped meanwhile
+			this._health.ok()
 			this._lastStatus = data
-			this.updateStatus(InstanceStatus.Ok)
+			this._reportHealthy(data)
 			updateVariables(this, data)
+			this.setVariableValues({ last_command_error: this._lastCommandError })
 			this.checkAllFeedbacks()
 			// Regenerate presets every ~10s (every 20th poll at 500ms)
 			this._pollCount++
 			if (this._pollCount % 20 === 0) {
-				const newCues = JSON.stringify(data.cues || [])
+				// Cue buttons come from the cue LIST (cue_list_full), not from the host window's
+				// list widget (`cues`), which is empty while the runsheet panel is hidden —
+				// the preset library then showed "NO CUES" (audit 8.8).
+				const cueNames = cueNamesOf(data)
+				const newCues = JSON.stringify(cueNames)
 				const newPresets = JSON.stringify(data.presets || [])
 				if (newCues !== this._lastCuesJson || newPresets !== this._lastPresetsJson) {
 					this._lastCuesJson = newCues
 					this._lastPresetsJson = newPresets
-					const { structure, presets } = setupPresets(data.cues || [], data.presets || [])
+					const { structure, presets } = setupPresets(cueNames, data.presets || [])
 					this.setPresetDefinitions(structure, presets)
 				}
 			}
 		} catch (e) {
-			this._lastStatus = {}
-			this.updateStatus(InstanceStatus.ConnectionFailure, (e as Error).message)
-			clearVariables(this)
-			this.checkAllFeedbacks()
+			if (gen !== this._gen || this._destroyed) return
+			// One lost poll is not "offline" (audit 8.4): a Wi-Fi hiccup or a busy host used to
+			// blank every variable and feedback on the surface. The last known state stays up
+			// until OFFLINE_AFTER_FAILS polls in a row have failed.
+			if (this._health.failed()) {
+				this._lastStatus = {}
+				this.updateStatus(InstanceStatus.ConnectionFailure, (e as Error).message)
+				clearVariables(this)
+				this.checkAllFeedbacks()
+			}
 		} finally {
-			this._polling = false
+			clearTimeout(timer)
+			if (this._abort === abort) this._abort = null
+			if (gen === this._gen) this._polling = false
 		}
 	}
 
@@ -130,22 +188,60 @@ class KumaTimerInstance extends InstanceBase<KumaTypes> {
 				body: JSON.stringify(payload),
 				signal: AbortSignal.timeout(3000),
 			})
-			if (!res.ok) {
-				const msg = (await res.text()).trim()
-				log.warn(`Command '${action}' failed: HTTP ${res.status} ${msg}`)
-				// Surface the failure to the operator instead of staying green.
-				// A wrong/missing password makes /api/command return 401 while
-				// /api/status still polls fine, so the connection would otherwise
-				// look healthy while every button silently does nothing. The next
-				// successful poll (≤ poll_interval) restores Ok for transient errors.
-				const detail = res.status === 401 ? 'Auth failed — check the password' : `HTTP ${res.status}`
-				this.updateStatus(InstanceStatus.ConnectionFailure, detail)
+			if (this._destroyed) return
+			if (res.ok) {
+				// The host took it: any earlier password verdict is over.
+				if (this._configProblem) {
+					this._configProblem = ''
+					this._reportHealthy(this._lastStatus)
+				}
+				this._setCommandError('')
+				return
 			}
+			const msg = (await res.text()).trim()
+			const refusal = describeRefusal(res.status, msg, !!password)
+			log.warn(`Command '${action}' refused: HTTP ${res.status} ${msg}`)
+			this._setCommandError(`${action}: ${refusal.text}`)
+			if (refusal.config) {
+				// Wrong / missing password, or locked out after wrong passwords. /api/status
+				// keeps answering, so without this the connection looked healthy while every
+				// button did nothing (audit 8.2). Stays until a command is accepted or the
+				// connection is reconfigured — the poll no longer paints it over.
+				this._configProblem = refusal.text
+				this.updateStatus(InstanceStatus.BadConfig, refusal.text)
+			}
+			// Any other refusal (Lite, Limitimer RX, unknown layout, bad value) is about this
+			// one command: the host is there and answering, so the connection status is left
+			// alone (audit 8.3: it used to blink "Connection Failure").
 		} catch (e) {
+			// The poller decides whether the host is gone; one failed command does not.
 			log.error(`HTTP error sending '${action}': ${(e as Error).message}`)
-			this.updateStatus(InstanceStatus.ConnectionFailure)
+			this._setCommandError(`${action}: no answer from the host`)
 		}
 	}
+
+	private _setCommandError(text: string): void {
+		this._lastCommandError = text
+		try {
+			this.setVariableValues({ last_command_error: text })
+			this.checkFeedbacks('command_refused')
+		} catch {
+			// not initialised yet
+		}
+	}
+
+	/** For the `command_refused` feedback. */
+	lastCommandError(): string {
+		return this._lastCommandError
+	}
+}
+
+/** Cue names for the generated cue buttons: the full cue list when the host sends it. */
+export function cueNamesOf(data: KumaApiStatus): string[] {
+	if (Array.isArray(data.cue_list_full) && data.cue_list_full.length) {
+		return data.cue_list_full.map((c, i) => String(c?.name ?? '') || `Cue ${i + 1}`)
+	}
+	return data.cues || []
 }
 
 export default KumaTimerInstance
