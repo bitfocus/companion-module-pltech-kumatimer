@@ -20,6 +20,8 @@ Control **KUMA Timer** (macOS & Windows professional countdown timer) from Bitfo
 3. Enter the **port** (default: `5555`)
 4. Set the **poll interval** (default: `500 ms`)
 5. **Password** — only if KUMA Timer has a control password (Settings → Connections). Leave it empty otherwise.
+   Companion keeps it as a secret (not in the plain connection config); a password saved by an older module version
+   is moved there automatically on update.
 
 If the password is wrong or missing, the connection turns to **Bad Configuration** with the reason, and stays so until a
 command is accepted. After 10 wrong passwords in 5 minutes the host refuses commands from this computer for a few minutes.

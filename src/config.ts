@@ -30,7 +30,8 @@ export const configFields: SomeCompanionConfigField[] = [
 		max: 5000,
 	},
 	{
-		type: 'textinput',
+		// Kept in Companion's secrets store, not in the plain config (audit 8.9).
+		type: 'secret-text',
 		id: 'password',
 		label: 'Shared password (leave empty if KUMA host has no password set)',
 		width: 12,

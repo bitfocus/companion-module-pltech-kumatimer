@@ -1,7 +1,7 @@
 import { MODULE_VERSION } from './version.js'
 import { InstanceBase, InstanceStatus, createModuleLogger, type SomeCompanionConfigField } from '@companion-module/base'
 import { configFields } from './config.js'
-import { type KumaApiStatus, type KumaConfig, type KumaTypes } from './types.js'
+import { type KumaApiStatus, type KumaConfig, type KumaSecrets, type KumaTypes } from './types.js'
 import { setupActions } from './actions.js'
 import { setupFeedbacks } from './feedbacks.js'
 import { setupVariables, updateVariables, clearVariables } from './variables.js'
@@ -11,8 +11,18 @@ import { PollHealth, describeRefusal } from './link.js'
 
 const log = createModuleLogger('KUMA')
 
+/** The control password: from the secrets store (audit 8.9). A value still in the
+ * plain config (upgrade script not run yet) is used rather than silently dropped. */
+export function controlPassword(config: KumaConfig | undefined, secrets: KumaSecrets | undefined): string {
+	const fromSecrets = typeof secrets?.password === 'string' ? secrets.password.trim() : ''
+	if (fromSecrets) return fromSecrets
+	const legacy = (config as Record<string, unknown> | undefined)?.['password']
+	return typeof legacy === 'string' ? legacy.trim() : ''
+}
+
 class KumaTimerInstance extends InstanceBase<KumaTypes> {
 	config!: KumaConfig
+	private _secrets: KumaSecrets | undefined
 	private _pollTimer: ReturnType<typeof setInterval> | null = null
 	private _polling = false
 	private _lastStatus: KumaApiStatus = {}
@@ -30,8 +40,9 @@ class KumaTimerInstance extends InstanceBase<KumaTypes> {
 
 	// ─── Lifecycle ────────────────────────────────────────────────
 
-	async init(config: KumaConfig, _isFirstInit: boolean, _secrets: undefined): Promise<void> {
+	async init(config: KumaConfig, _isFirstInit: boolean, secrets: KumaSecrets): Promise<void> {
 		this.config = config
+		this._secrets = secrets
 		this.log('info', `KUMA Timer module ${MODULE_VERSION} starting`)
 		this.setActionDefinitions(
 			setupActions(
@@ -58,8 +69,9 @@ class KumaTimerInstance extends InstanceBase<KumaTypes> {
 		this._stopPolling()
 	}
 
-	async configUpdated(config: KumaConfig, _secrets: undefined): Promise<void> {
+	async configUpdated(config: KumaConfig, secrets: KumaSecrets): Promise<void> {
 		this.config = config
+		this._secrets = secrets
 		this._configProblem = '' // a new password / host deserves a fresh verdict
 		this._lastStatus = {}
 		this._health = new PollHealth()
@@ -103,7 +115,7 @@ class KumaTimerInstance extends InstanceBase<KumaTypes> {
 
 	/** Ok, unless the host is refusing our commands because of the password. */
 	private _reportHealthy(data: KumaApiStatus): void {
-		const hasPassword = !!(this.config.password || '').trim()
+		const hasPassword = !!controlPassword(this.config, this._secrets)
 		if (this._configProblem) {
 			this.updateStatus(InstanceStatus.BadConfig, this._configProblem)
 		} else if (data.auth_required && !hasPassword) {
@@ -177,7 +189,7 @@ class KumaTimerInstance extends InstanceBase<KumaTypes> {
 		// We only inject the key when configured — empty password = no-auth host,
 		// no-key payload, host's `provided != configured_pwd` check sees both as
 		// empty and lets the command through.
-		const password = (this.config.password || '').trim()
+		const password = controlPassword(this.config, this._secrets)
 		if (password) {
 			payload['key'] = password
 		}

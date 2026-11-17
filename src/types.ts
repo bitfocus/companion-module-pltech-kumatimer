@@ -10,14 +10,18 @@ export interface KumaConfig extends JsonObject {
 	host: string
 	port: number
 	poll_interval: number
+}
+
+/** The control password lives in Companion's secrets store (audit 8.9): it is
+ * not shown back in the connection's config and not part of the config object
+ * Companion reports to the web UI. Upgrade script 2 moves an old one there. */
+export interface KumaSecrets extends JsonObject {
 	password: string
 }
 
 export interface KumaTypes extends InstanceTypes {
 	config: KumaConfig
-	// We don't use secrets — declaring `undefined` lets saveConfig and the
-	// init/configUpdated signatures stay tight (no JsonObject | undefined).
-	secrets: undefined
+	secrets: KumaSecrets
 }
 
 export interface KumaApiStatus {
